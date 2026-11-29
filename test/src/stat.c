@@ -31,6 +31,12 @@ int main(void) {
   TEST(stat("", &st) == -1 && errno == ENOENT, "errno = %s\n", strerror(errno));
   TEST(lstat("", &st) == -1 && errno == ENOENT, "errno = %s\n",
        strerror(errno));
+  TEST(fstatat(AT_FDCWD, "", &st, 0) == -1 && errno == ENOENT, "errno = %s\n",
+       strerror(errno));
+  if (TEST(fstatat(AT_FDCWD, "", &st, AT_EMPTY_PATH) == 0, "errno = %s\n",
+           strerror(errno))) {
+    TEST(S_ISDIR(st.st_mode), "\n");
+  }
   int dirfd = open(".", O_RDONLY);
   if (TEST(dirfd >= 0, "errno = %s\n", strerror(errno))) {
     TEST(fstatat(dirfd, "", &st, 0) == -1 && errno == ENOENT, "errno = %s\n",

@@ -83,6 +83,13 @@ int faccessat(int dirfd, const char *pathname, int mode, int flags) {
 
 int fstatat(int dirfd, const char *__restrict pathname,
             struct stat *__restrict statbuf, int flags) {
+  // With AT_EMPTY_PATH an empty path operates on dirfd itself, so it must not
+  // go through __wasilibc_stat (which rejects an empty path with ENOENT). For
+  // AT_FDCWD that means the current working directory.
+  if (dirfd == AT_FDCWD && (flags & AT_EMPTY_PATH) && pathname[0] == '\0') {
+    return __wasilibc_stat(".", statbuf, flags & ~AT_EMPTY_PATH);
+  }
+
   if (dirfd == AT_FDCWD || pathname[0] == '/') {
     return __wasilibc_stat(pathname, statbuf, flags);
   }

@@ -20,9 +20,9 @@ world adapter {
   export wasm:js/console;
 }
 
-// Components built for webp2 have a `start` export that is run by the host.
-// Wasmtime expects wasi/cli's run function, so our run.c just calls `start`
-// directly.
+// Components built for webp2 have an `initialize` export that is run by the
+// host. Wasmtime expects wasi/cli's run function, so our run.c just calls
+// `initialize` directly.
 world test-command {
   export wasi:cli/run@0.2.12;
 }

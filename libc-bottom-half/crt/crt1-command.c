@@ -2,10 +2,10 @@
 #include <stdatomic.h>
 #endif
 
+#include <stdlib.h>
 #include <wasi/api.h>
 #include <wasi/descriptor_table.h>
 #include <wasi/report-error.h>
-#include <stdlib.h>
 
 extern void __wasm_call_ctors(void);
 extern int __main_void(void);

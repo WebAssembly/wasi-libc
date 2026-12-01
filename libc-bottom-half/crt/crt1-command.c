@@ -2,6 +2,7 @@
 #include <stdatomic.h>
 #endif
 
+#include <stdlib.h>
 #include <wasi/api.h>
 #include <wasi/descriptor_table.h>
 #include <wasi/report-error.h>
@@ -75,7 +76,13 @@ __attribute__((export_name("_initialize"))) void _start(void)
   }
 #elif defined(__wasip2__) || defined(__wasip3__)
   __wasilibc_assert_no_descriptor_leaks();
-  return r != 0;
+  // If main exited successfully, just return, otherwise report its exit
+  // status via `_Exit`, which uses `exit-with-code` for 0-255. Destructors
+  // have already run above, so `_Exit` rather than `exit`.
+  if (r != 0) {
+    _Exit(r);
+  }
+  return 0;
 #elif defined(__webp2__)
   if (r != 0) {
     __wasilibc_webp2_report_error("main exited with nonzero status");

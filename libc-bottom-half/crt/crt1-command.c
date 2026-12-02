@@ -23,10 +23,7 @@ __attribute__((export_name("wasi:cli/run@0.2.12#run"))) int _start(void)
 #elif defined(__wasip3__)
 __attribute__((export_name("wasi:cli/run@0.3.2#run"))) int _start(void)
 #elif defined(__webp2__)
-// On webp2 we export as a plain component function called "initialize" that
-// the host will call after instantiation. Note this is different from
-// _initialize.
-__attribute__((export_name("initialize"))) void _start(void)
+__attribute__((export_name("wasm:js/init#init"))) void _start(void)
 #else
 #error "Unsupported WASI version"
 #endif

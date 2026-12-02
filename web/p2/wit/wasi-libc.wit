@@ -10,5 +10,5 @@ world webp2 {
 }
 
 world command {
-    export initialize: func();
+    export wasm:js/init;
 }

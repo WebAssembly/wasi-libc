@@ -262,7 +262,7 @@ add_custom_command(
   DEPENDS crt1-reactor $<TARGET_OBJECTS:crt1-reactor>
 )
 
-if (WASI STREQUAL "p1" OR WEB STREQUAL "p2")
+if (WASI STREQUAL "p1")
   # crt1-command.o is a straight copy of what CMake produces
   add_custom_command(
     OUTPUT ${crt_sysroot}/crt1-command.o
@@ -271,9 +271,14 @@ if (WASI STREQUAL "p1" OR WEB STREQUAL "p2")
   )
 else()
   if (WASI STREQUAL "p2")
+    set(witdir wasi/p2/wit)
     set(world wasi:cli/command@${wasip2-version})
   elseif (WASI STREQUAL "p3")
+    set(witdir wasi/p3/wit)
     set(world wasi:cli/command@${wasip3-version})
+  elseif (WEB STREQUAL "p2")
+    set(witdir web/p2/wit)
+    set(world command)
   else()
     message(FATAL_ERROR "Unknown WASI version: ${WASI}")
   endif()
@@ -300,7 +305,7 @@ else()
     OUTPUT ${crt_sysroot}/crt1-command.o
     COMMAND
       ${wasm_tools} component embed
-        ${CMAKE_SOURCE_DIR}/wasi/${WASI}/wit
+        ${CMAKE_SOURCE_DIR}/${witdir}
         $<TARGET_OBJECTS:crt1-command>
         --world ${world}
         -o ${crt_sysroot}/crt1-command.o

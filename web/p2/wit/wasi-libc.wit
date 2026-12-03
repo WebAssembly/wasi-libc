@@ -8,3 +8,7 @@ world webp2 {
     @external-id("wasm:js/global/console")
     import wasm:js/console;
 }
+
+world command {
+    export wasm:js/init;
+}

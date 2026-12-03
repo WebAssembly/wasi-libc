@@ -373,6 +373,8 @@ int __wasilibc_futex_wait(volatile int *addr, int val, clockid_t clk,
       return -EINVAL;
     if (!(flags & __WASILIBC_FUTEX_TIMESPEC_ABSOLUTE) && at->tv_sec < 0)
       return -EINVAL;
+    if (clk->id != CLOCKID_MONOTONIC && clk->id != CLOCKID_REALTIME)
+      return -EINVAL;
   }
 
   if (*addr != val)

@@ -371,6 +371,8 @@ int __wasilibc_futex_wait(volatile int *addr, int val, clockid_t clk,
       return -EINVAL;
     if (at->tv_nsec < 0)
       return -EINVAL;
+    if (!(flags & __WASILIBC_FUTEX_TIMESPEC_ABSOLUTE) && at->tv_sec < 0)
+      return -EINVAL;
   }
 
   if (*addr != val)
@@ -378,14 +380,12 @@ int __wasilibc_futex_wait(volatile int *addr, int val, clockid_t clk,
 
   struct __futex_waitlist *waiters = find_futex_entry(addr, true);
   if (!waiters)
-    return ENOMEM;
+    return -ENOMEM;
   waiters->refcnt++;
   struct __waitlist_node **list = &waiters->list;
 
   int rc = 0;
   if (at) {
-    if (!(flags & __WASILIBC_FUTEX_TIMESPEC_ABSOLUTE) && at->tv_sec < 0)
-        return -EINVAL;
     rc = wait_timeout(list, clk, at, flags);
   } else {
     wait_indefinitely(list);

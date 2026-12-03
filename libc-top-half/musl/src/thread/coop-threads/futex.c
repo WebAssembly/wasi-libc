@@ -381,8 +381,13 @@ int __wasilibc_futex_wait(volatile int *addr, int val, clockid_t clk,
     return 0;
 
   struct __futex_waitlist *waiters = find_futex_entry(addr, true);
-  if (!waiters)
+  if (!waiters) {
+    // Callers such as `__wait` retry while `*addr == val`, and `__timedwait`
+    // reports this as a spurious wakeup. Threads here are cooperative, so
+    // yield before returning to let the thread that will change `*addr` run.
+    wasip3_thread_yield();
     return -ENOMEM;
+  }
   waiters->refcnt++;
   struct __waitlist_node **list = &waiters->list;
 

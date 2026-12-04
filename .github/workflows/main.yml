@@ -125,7 +125,7 @@ jobs:
 
           - name: Test wasm32-wasip3
             os: ubuntu-26.04
-            clang_version: 22
+            clang_version: wasi-sdk-34.0
             test: true
             upload: wasm32-wasip3
             args: -DTARGET_TRIPLE=wasm32-wasip3 -DCHECK_SYMBOLS=OFF

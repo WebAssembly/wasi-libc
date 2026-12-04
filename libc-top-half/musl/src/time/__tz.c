@@ -5,8 +5,8 @@
 #include <string.h>
 #ifdef __wasilibc_unmodified_upstream // timezone data
 #include <sys/mman.h>
-#include <ctype.h>
 #endif
+#include <ctype.h>
 #include "libc.h"
 #include "lock.h"
 #include "fork_impl.h"
@@ -430,18 +430,561 @@ static void __tzset()
 
 weak_alias(__tzset, tzset);
 #else
-void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppoff, const char **zonename)
+long __timezone = 0;
+int __daylight = 0;
+char *__tzname[2] = { 0, 0 };
+
+weak_alias(__timezone, timezone);
+weak_alias(__daylight, daylight);
+weak_alias(__tzname, tzname);
+
+static char std_name[TZNAME_MAX + 1];
+static char dst_name[TZNAME_MAX + 1];
+
+static int dst_off;
+static int r0[5], r1[5];
+
+static char old_tz_buf[32];
+static char *old_tz = old_tz_buf;
+static size_t old_tz_size = sizeof old_tz_buf;
+
+/*
+ * Timezone state is shared by localtime_r(), mktime(), and tzset().
+ * A strong lock also protects configurations where an operation inside
+ * the critical section can cause a context switch.
+ */
+DECLARE_STRONG_LOCK(tz_lock, static);
+
+
+
+/*
+ * Parse POSIX proleptic TZ specifications.
+ *
+ * The parser builds a temporary timezone state. The global timezone
+ * variables are updated only after the entire specification is valid.
+ */
+
+struct tz_state {
+	char std_name[TZNAME_MAX + 1];
+	char dst_name[TZNAME_MAX + 1];
+	long timezone;
+	int daylight;
+	int dst_off;
+	int r0[5];
+	int r1[5];
+};
+
+static int is_ascii_digit(unsigned char c)
 {
-	// Minimalist implementation for now.
-	if (isdst)
-		*isdst = 0;
-	if (offset)
-		*offset = 0;
-	if (oppoff)
-		*oppoff = 0;
-	if (zonename)
-		*zonename = __utc;
+	return c >= '0' && c <= '9';
 }
+
+static int is_ascii_alpha(unsigned char c)
+{
+	return (c >= 'A' && c <= 'Z') ||
+	       (c >= 'a' && c <= 'z');
+}
+
+/*
+ * Parse a decimal number containing one or more digits.
+ * Leave the input pointer at the first character after the number.
+ * Reject values that cannot be represented by int.
+ */
+static int parse_uint(const char **p, int *value)
+{
+	int n = 0;
+	int digits = 0;
+
+	while (is_ascii_digit((unsigned char)**p)) {
+		int digit = **p - '0';
+
+		if (n > (INT_MAX - digit) / 10)
+			return 0;
+
+		n = n * 10 + digit;
+		digits++;
+		(*p)++;
+	}
+
+	if (!digits)
+		return 0;
+
+	*value = n;
+	return 1;
+}
+
+/*
+ * Parse an offset or transition time in hh[:mm[:ss]] form.
+ *
+ * Standard UTC offsets use hours 0 through 24.
+ * POSIX.1-2024 transition times use signed hours -167 through 167.
+ *
+ * The returned value is signed seconds. For UTC offsets, positive means
+ * seconds west of UTC. For transition times, positive means later than
+ * midnight on the specified transition date.
+ */
+static int parse_hms(
+	const char **p,
+	int max_hour,
+	int allow_sign,
+	int *value
+)
+{
+	int sign = 1;
+	int hour, minute = 0, second = 0;
+
+	if (**p == '+' || **p == '-') {
+		if (!allow_sign)
+			return 0;
+
+		if (**p == '-')
+			sign = -1;
+
+		(*p)++;
+	}
+
+	if (!parse_uint(p, &hour) || hour > max_hour)
+		return 0;
+
+	if (**p == ':') {
+		(*p)++;
+
+		if (!parse_uint(p, &minute) || minute > 59)
+			return 0;
+
+		if (**p == ':') {
+			(*p)++;
+
+			if (!parse_uint(p, &second) || second > 59)
+				return 0;
+		}
+	}
+
+	*value = sign * (hour * 3600 + minute * 60 + second);
+	return 1;
+}
+
+/*
+ * Parse an unquoted alphabetic or quoted POSIX timezone abbreviation.
+ *
+ * Quoted abbreviations may contain ASCII letters, digits, '+' and '-'.
+ * The complete name is consumed, but stored names are limited to
+ * Names longer than TZNAME_MAX are rejected.
+ */
+static int parse_name(char *dst, const char **p)
+{
+	const char *start;
+	size_t len, copy_len;
+
+	if (**p == '<') {
+		(*p)++;
+		start = *p;
+
+		while (**p && **p != '>') {
+			unsigned char c = **p;
+
+			if (!is_ascii_alpha(c) &&
+			    !is_ascii_digit(c) &&
+			    c != '+' && c != '-')
+				return 0;
+
+			(*p)++;
+		}
+
+		if (**p != '>')
+			return 0;
+
+		len = *p - start;
+		(*p)++;
+	} else {
+		start = *p;
+
+		while (is_ascii_alpha((unsigned char)**p))
+			(*p)++;
+
+		len = *p - start;
+	}
+
+	if (len < 3 || len > TZNAME_MAX)
+		return 0;
+
+	copy_len = len;
+	memcpy(dst, start, copy_len);
+	dst[copy_len] = '\0';
+
+	return 1;
+}
+
+/*
+ * Parse one POSIX DST date rule:
+ *
+ *   Jn       1 <= n <= 365
+ *   n        0 <= n <= 365
+ *   Mm.n.d   1 <= m <= 12, 1 <= n <= 5, 0 <= d <= 6
+ *
+ * An optional /time suffix specifies the transition time.
+ * The default transition time is 02:00:00.
+ */
+static int parse_rule(const char **p, int rule[5])
+{
+	int a, b, c;
+
+	rule[4] = 7200;
+
+	if (**p == 'J') {
+		rule[0] = 'J';
+		(*p)++;
+
+		if (!parse_uint(p, &rule[1]) ||
+		    rule[1] < 1 || rule[1] > 365)
+			return 0;
+	} else if (**p == 'M') {
+		rule[0] = 'M';
+		(*p)++;
+
+		if (!parse_uint(p, &a) ||
+		    a < 1 || a > 12 || **p != '.')
+			return 0;
+
+		(*p)++;
+
+		if (!parse_uint(p, &b) ||
+		    b < 1 || b > 5 || **p != '.')
+			return 0;
+
+		(*p)++;
+
+		if (!parse_uint(p, &c) ||
+		    c < 0 || c > 6)
+			return 0;
+
+		rule[1] = a;
+		rule[2] = b;
+		rule[3] = c;
+	} else {
+		rule[0] = 0;
+
+		if (!parse_uint(p, &rule[1]) ||
+		    rule[1] < 0 || rule[1] > 365)
+			return 0;
+	}
+
+	if (**p == '/') {
+		(*p)++;
+
+		if (!parse_hms(p, 167, 1, &rule[4]))
+			return 0;
+	}
+
+	return 1;
+}
+
+/*
+ * Parse a complete POSIX TZ specification into temporary state.
+ *
+ * The special bare strings UTC and GMT are accepted as zero-offset
+ * shorthand for compatibility with the existing WASI implementation.
+ */
+static int parse_posix_tz(const char *s, struct tz_state *tz)
+{
+	const char *p = s;
+	int offset;
+
+	memset(tz, 0, sizeof *tz);
+
+	if (!strcmp(s, "UTC") || !strcmp(s, "GMT")) {
+		memcpy(tz->std_name, s, strlen(s) + 1);
+		return 1;
+	}
+
+	if (!parse_name(tz->std_name, &p))
+		return 0;
+
+	if (!parse_hms(&p, 24, 1, &offset))
+		return 0;
+
+	tz->timezone = offset;
+	tz->dst_off = offset;
+
+	/* A standard-time-only specification is complete here. */
+	if (!*p)
+		return 1;
+
+	if (!parse_name(tz->dst_name, &p))
+		return 0;
+
+	tz->daylight = 1;
+
+	/*
+	 * An explicit DST offset is optional. When omitted, DST is
+	 * one hour ahead of standard time.
+	 */
+	if (*p == '+' || *p == '-' ||
+	    is_ascii_digit((unsigned char)*p)) {
+		if (!parse_hms(&p, 24, 1, &tz->dst_off))
+			return 0;
+	} else {
+		tz->dst_off = offset - 3600;
+	}
+
+	/*
+	 * POSIX leaves the default DST rules implementation-defined.
+	 * Use the current U.S. rules when the TZ string omits explicit
+	 * transition rules. Explicit rules below override these defaults.
+	 */
+	tz->r0[0] = 'M';
+	tz->r0[1] = 3;
+	tz->r0[2] = 2;
+	tz->r0[3] = 0;
+	tz->r0[4] = 7200;
+
+	tz->r1[0] = 'M';
+	tz->r1[1] = 11;
+	tz->r1[2] = 1;
+	tz->r1[3] = 0;
+	tz->r1[4] = 7200;
+
+	if (*p == ',') {
+		p++;
+
+		if (!parse_rule(&p, tz->r0) || *p != ',')
+			return 0;
+
+		p++;
+
+		if (!parse_rule(&p, tz->r1))
+			return 0;
+	}
+
+	/* Reject every unconsumed character. */
+	return *p == '\0';
+}
+
+static void set_utc_state(struct tz_state *tz)
+{
+	memset(tz, 0, sizeof *tz);
+	memcpy(tz->std_name, "UTC", sizeof "UTC");
+}
+
+static void do_tzset(void)
+{
+	const char *s;
+	size_t i;
+	struct tz_state next;
+
+	s = getenv("TZ");
+
+	if (!s || !*s)
+		s = __utc;
+
+	if (old_tz && !strcmp(s, old_tz))
+		return;
+
+	/*
+	 * Avoid accepting arbitrarily long environment values.
+	 * Oversized values retain the established WASI UTC fallback.
+	 */
+	i = strlen(s);
+
+	if (i > PATH_MAX + 1) {
+		s = __utc;
+		i = 3;
+	}
+
+	/*
+	 * Cache the last processed TZ string. Avoid free so this does
+	 * not pull deallocation into otherwise small static programs.
+	 */
+	if (i >= old_tz_size) {
+		old_tz_size *= 2;
+
+		if (i >= old_tz_size)
+			old_tz_size = i + 1;
+
+		if (old_tz_size > PATH_MAX + 2)
+			old_tz_size = PATH_MAX + 2;
+
+		old_tz = malloc(old_tz_size);
+	}
+
+	if (old_tz)
+		memcpy(old_tz, s, i + 1);
+
+	if (!parse_posix_tz(s, &next))
+		set_utc_state(&next);
+
+	/*
+	 * Commit only after parsing has completed successfully, or
+	 * after the complete UTC fallback state has been constructed.
+	 */
+	memcpy(std_name, next.std_name, sizeof std_name);
+	memcpy(dst_name, next.dst_name, sizeof dst_name);
+
+	__tzname[0] = std_name;
+	__tzname[1] = next.daylight ? dst_name : std_name;
+
+	__timezone = next.timezone;
+	__daylight = next.daylight;
+	dst_off = next.dst_off;
+
+	memcpy(r0, next.r0, sizeof r0);
+	memcpy(r1, next.r1, sizeof r1);
+}
+
+
+
+static int days_in_month(int m, int is_leap)
+{
+	if (m == 2)
+		return 28 + is_leap;
+
+	return 30 + ((0xad5 >> (m - 1)) & 1);
+}
+
+/* Convert a POSIX DST rule and year to seconds since the epoch. */
+static long long rule_to_secs(const int *rule, int year)
+{
+	int is_leap;
+	long long t = __year_to_secs(year, &is_leap);
+	int x, m, n, d;
+
+	if (rule[0] != 'M') {
+		x = rule[1];
+
+		if (rule[0] == 'J' && (x < 60 || !is_leap))
+			x--;
+
+		t += 86400 * x;
+	} else {
+		m = rule[1];
+		n = rule[2];
+		d = rule[3];
+
+		t += __month_to_secs(m - 1, is_leap);
+
+		long long weekday_seconds =
+			(t + 4LL * 86400) % (7LL * 86400);
+		if (weekday_seconds < 0)
+			weekday_seconds += 7LL * 86400;
+		int wday = weekday_seconds / 86400;
+		int days = d - wday;
+
+		if (days < 0)
+			days += 7;
+
+		if (n == 5 && days + 28 >= days_in_month(m, is_leap))
+			n = 4;
+
+		t += 86400 * (days + 7 * (n - 1));
+	}
+
+	t += rule[4];
+	return t;
+}
+
+/*
+ * Return the timezone applicable to t.
+ *
+ * The internal WASI ABI deliberately uses int * for offset because
+ * WASI's struct tm stores tm_gmtoff as an int. oppoff remains a long.
+ */
+void __secs_to_zone(
+	long long t,
+	int local,
+	int *isdst,
+	int *offset,
+	long *oppoff,
+	const char **zonename
+)
+{
+	int is_dst = 0;
+	int active_offset;
+	long opposite_offset;
+	const char *active_name;
+
+	STRONG_LOCK(tz_lock);
+
+	do_tzset();
+
+	if (__daylight) {
+		long long y = t / 31556952 + 70;
+
+		while (__year_to_secs(y, 0) > t)
+			y--;
+
+		while (__year_to_secs(y + 1, 0) < t)
+			y++;
+
+		/*
+		 * Extended transition times can move events across calendar-year
+		 * boundaries. Consider nearby rule-years and select the latest
+		 * transition that has occurred by t.
+		 *
+		 * The range y-2 through y+1 accounts for transitions displaced
+		 * by the rule time and, for UTC timestamps, the UTC offset.
+		 */
+		long long last_transition = 0;
+		int have_transition = 0;
+
+		for (int delta = -2; delta <= 1; delta++) {
+			long long rule_year = y + delta;
+			long long start = rule_to_secs(r0, rule_year);
+			long long end = rule_to_secs(r1, rule_year);
+
+			if (!local) {
+				start += __timezone;
+				end += dst_off;
+			}
+
+			if (start <= t &&
+			    (!have_transition || start > last_transition)) {
+				last_transition = start;
+				have_transition = 1;
+				is_dst = 1;
+			}
+
+			if (end <= t &&
+			    (!have_transition || end >= last_transition)) {
+				last_transition = end;
+				have_transition = 1;
+				is_dst = 0;
+			}
+		}
+	}
+
+	if (is_dst) {
+		active_offset = (int)-dst_off;
+		opposite_offset = -__timezone;
+		active_name = __tzname[1];
+	} else {
+		active_offset = (int)-__timezone;
+		opposite_offset = -dst_off;
+		active_name = __tzname[0];
+	}
+
+	if (isdst)
+		*isdst = is_dst;
+
+	if (offset)
+		*offset = active_offset;
+
+	if (oppoff)
+		*oppoff = opposite_offset;
+
+	if (zonename)
+		*zonename = active_name;
+
+	STRONG_UNLOCK(tz_lock);
+}
+
+static void __tzset(void)
+{
+	STRONG_LOCK(tz_lock);
+	do_tzset();
+	STRONG_UNLOCK(tz_lock);
+}
+
+weak_alias(__tzset, tzset);
 #endif
 
 const char *__tm_to_tzname(const struct tm *tm)
@@ -454,6 +997,12 @@ const char *__tm_to_tzname(const struct tm *tm)
 	    (!zi || (uintptr_t)p-(uintptr_t)abbrevs >= abbrevs_end - abbrevs))
 		p = "";
 	UNLOCK(lock);
+#else
+	STRONG_LOCK(tz_lock);
+	do_tzset();
+	if (p != __utc && p != __tzname[0] && p != __tzname[1])
+		p = "";
+	STRONG_UNLOCK(tz_lock);
 #endif
 	return p;
 }
@@ -467,14 +1016,31 @@ int __tzname_to_isdst(const char *restrict *s)
 	if (tzname[0] && !strncmp(*s, tzname[0], len = strlen(tzname[0]))) {
 		isdst = 0;
 		*s += len;
-	} else if (tzname[1] && !strncmp(*s, tzname[1], len=strlen(tzname[1]))) {
+	} else if (tzname[1] && !strncmp(*s, tzname[1], len = strlen(tzname[1]))) {
 		isdst = 1;
 		*s += len;
 	} else {
 		/* FIXME: is this supposed to be an error? */
-		while (isalpha(**s)) ++*s;
+		while (isalpha(**s))
+			++*s;
 	}
 	UNLOCK(lock);
+#else
+	STRONG_LOCK(tz_lock);
+	do_tzset();
+	if (__tzname[0] &&
+	    !strncmp(*s, __tzname[0], len = strlen(__tzname[0]))) {
+		isdst = 0;
+		*s += len;
+	} else if (__tzname[1] &&
+	           !strncmp(*s, __tzname[1], len = strlen(__tzname[1]))) {
+		isdst = 1;
+		*s += len;
+	} else {
+		while (isalpha((unsigned char)**s))
+			++*s;
+	}
+	STRONG_UNLOCK(tz_lock);
 #endif
 	return isdst;
 }

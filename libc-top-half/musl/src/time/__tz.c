@@ -997,12 +997,6 @@ const char *__tm_to_tzname(const struct tm *tm)
 	    (!zi || (uintptr_t)p-(uintptr_t)abbrevs >= abbrevs_end - abbrevs))
 		p = "";
 	UNLOCK(lock);
-#else
-	STRONG_LOCK(tz_lock);
-	do_tzset();
-	if (p != __utc && p != __tzname[0] && p != __tzname[1])
-		p = "";
-	STRONG_UNLOCK(tz_lock);
 #endif
 	return p;
 }

@@ -35,6 +35,7 @@ __ctype_tolower_loc
 __ctype_toupper_loc
 __cxa_atexit
 __cxa_finalize
+__daylight
 __default_guardsize
 __default_stacksize
 __des_setkey
@@ -277,6 +278,7 @@ __tanl
 __testcancel
 __timedwait
 __timedwait_cp
+__timezone
 __tl_lock
 __tl_unlock
 __tm_to_secs
@@ -294,6 +296,7 @@ __tre_mem_alloc_impl
 __tre_mem_destroy
 __tre_mem_new_impl
 __tsearch_balance
+__tzname
 __tzname_to_isdst
 __uflow
 __unlist_locked_file
@@ -569,6 +572,7 @@ ctanhl
 ctanl
 ctime
 ctime_r
+daylight
 difftime
 dirfd
 dirname
@@ -1294,6 +1298,7 @@ time
 timegm
 times
 timespec_get
+timezone
 toascii
 tolower
 tolower_l
@@ -1312,6 +1317,8 @@ truncl
 tsearch
 tss_get
 twalk
+tzname
+tzset
 uname
 ungetc
 ungetwc

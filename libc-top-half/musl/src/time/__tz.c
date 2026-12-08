@@ -3,10 +3,10 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __wasilibc_unmodified_upstream // timezone data
+#ifdef __wasilibc_unmodified_upstream // WASI has no mmap
 #include <sys/mman.h>
-#include <ctype.h>
 #endif
+#include <ctype.h>
 #include "libc.h"
 #include "lock.h"
 #include "fork_impl.h"
@@ -16,7 +16,6 @@
 #define realloc undef
 #define free undef
 
-#ifdef __wasilibc_unmodified_upstream // timezone data
 long  __timezone = 0;
 int   __daylight = 0;
 char *__tzname[2] = { 0, 0 };
@@ -27,21 +26,20 @@ weak_alias(__tzname, tzname);
 
 static char std_name[TZNAME_MAX+1];
 static char dst_name[TZNAME_MAX+1];
-#endif
 
-#ifdef __wasilibc_unmodified_upstream // timezone data
 static int dst_off;
 static int r0[5], r1[5];
 
+#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 static const unsigned char *zi, *trans, *index, *types, *abbrevs, *abbrevs_end;
 static size_t map_size;
+#endif
 
 static char old_tz_buf[32];
 static char *old_tz = old_tz_buf;
 static size_t old_tz_size = sizeof old_tz_buf;
 
-static volatile int lock[1];
-volatile int *const __timezone_lockptr = lock;
+DECLARE_WEAK_LOCK(lock, static);
 
 static int getint(const char **p)
 {
@@ -109,6 +107,7 @@ static void getname(char *d, const char **p)
 	d[i<TZNAME_MAX?i:TZNAME_MAX] = 0;
 }
 
+#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 #define VEC(...) ((const unsigned char[]){__VA_ARGS__})
 
 static uint32_t zi_read32(const unsigned char *z)
@@ -126,25 +125,35 @@ static size_t zi_dotprod(const unsigned char *z, const unsigned char *v, size_t 
 	}
 	return y;
 }
+#endif
 
 static void do_tzset()
 {
+#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 	char buf[NAME_MAX+25], *pathname=buf+24;
-	const char *try, *s, *p;
+	const char *try;
 	const unsigned char *map = 0;
-	size_t i;
 	static const char search[] =
 		"/usr/share/zoneinfo/\0/share/zoneinfo/\0/etc/zoneinfo/\0";
+#endif
+	const char *s, *p;
+	size_t i;
 
 	s = getenv("TZ");
+#ifdef __wasilibc_unmodified_upstream // WASI has no /etc/localtime
 	if (!s) s = "/etc/localtime";
+#else
+	if (!s) s = __utc;
+#endif
 	if (!*s) s = __utc;
 
 	if (old_tz && !strcmp(s, old_tz)) return;
 
 	for (i=0; i<5; i++) r0[i] = r1[i] = 0;
 
+#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 	if (zi) __munmap((void *)zi, map_size);
+#endif
 
 	/* Cache the old value of TZ to check if it has changed. Avoid
 	 * free so as not to pull it into static programs. Growth
@@ -174,6 +183,7 @@ static void do_tzset()
 	 * pathame beginning with "."; in secure mode, only the
 	 * standard path will be searched. */
 	if (!posix_form) {
+#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 		if (*s == ':') s++;
 		if (*s == '/' || *s == '.') {
 			if (!libc.secure || !strcmp(s, "/etc/localtime"))
@@ -191,7 +201,11 @@ static void do_tzset()
 			}
 		}
 		if (!map) s = __utc;
+#else
+		s = __utc;
+#endif
 	}
+#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 	if (map && (map_size < 44 || memcmp(map, "TZif", 4))) {
 		__munmap((void *)map, map_size);
 		map = 0;
@@ -239,6 +253,7 @@ static void do_tzset()
 			return;
 		}
 	}
+#endif
 
 	if (!s) s = __utc;
 	getname(std_name, &s);
@@ -264,6 +279,7 @@ static void do_tzset()
 /* Search zoneinfo rules to find the one that applies to the given time,
  * and determine alternate opposite-DST-status rule that may be needed. */
 
+#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 static size_t scan_trans(long long t, int local, size_t *alt)
 {
 	int scale = 3 - (trans == zi+44);
@@ -326,6 +342,7 @@ static size_t scan_trans(long long t, int local, size_t *alt)
 
 	return index[a];
 }
+#endif
 
 static int days_in_month(int m, int is_leap)
 {
@@ -366,12 +383,17 @@ static long long rule_to_secs(const int *rule, int year)
  * enables a caller to efficiently adjust for the case where an explicit
  * DST specification mismatches what would be in effect at the time. */
 
+#ifdef __wasilibc_unmodified_upstream // type of __tm_gmtoff
 void __secs_to_zone(long long t, int local, int *isdst, long *offset, long *oppoff, const char **zonename)
+#else
+void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppoff, const char **zonename)
+#endif
 {
-	LOCK(lock);
+	WEAK_LOCK(lock);
 
 	do_tzset();
 
+#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 	if (zi) {
 		size_t alt, i = scan_trans(t, local, &alt);
 		if (i != -1) {
@@ -379,10 +401,11 @@ void __secs_to_zone(long long t, int local, int *isdst, long *offset, long *oppo
 			*offset = (int32_t)zi_read32(types+6*i);
 			*zonename = (const char *)abbrevs + types[6*i+5];
 			if (oppoff) *oppoff = (int32_t)zi_read32(types+6*alt);
-			UNLOCK(lock);
+			WEAK_UNLOCK(lock);
 			return;
 		}
 	}
+#endif
 
 	if (!__daylight) goto std;
 
@@ -411,38 +434,24 @@ std:
 	*offset = -__timezone;
 	if (oppoff) *oppoff = -dst_off;
 	*zonename = __tzname[0];
-	UNLOCK(lock);
+	WEAK_UNLOCK(lock);
 	return;
 dst:
 	*isdst = 1;
 	*offset = -dst_off;
 	if (oppoff) *oppoff = -__timezone;
 	*zonename = __tzname[1];
-	UNLOCK(lock);
+	WEAK_UNLOCK(lock);
 }
 
 static void __tzset()
 {
-	LOCK(lock);
+	WEAK_LOCK(lock);
 	do_tzset();
-	UNLOCK(lock);
+	WEAK_UNLOCK(lock);
 }
 
 weak_alias(__tzset, tzset);
-#else
-void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppoff, const char **zonename)
-{
-	// Minimalist implementation for now.
-	if (isdst)
-		*isdst = 0;
-	if (offset)
-		*offset = 0;
-	if (oppoff)
-		*oppoff = 0;
-	if (zonename)
-		*zonename = __utc;
-}
-#endif
 
 const char *__tm_to_tzname(const struct tm *tm)
 {
@@ -462,8 +471,7 @@ int __tzname_to_isdst(const char *restrict *s)
 {
 	size_t len;
 	int isdst = -1;
-#ifdef __wasilibc_unmodified_upstream // timezone data
-	LOCK(lock);
+	WEAK_LOCK(lock);
 	if (tzname[0] && !strncmp(*s, tzname[0], len = strlen(tzname[0]))) {
 		isdst = 0;
 		*s += len;
@@ -474,7 +482,6 @@ int __tzname_to_isdst(const char *restrict *s)
 		/* FIXME: is this supposed to be an error? */
 		while (isalpha(**s)) ++*s;
 	}
-	UNLOCK(lock);
-#endif
+	WEAK_UNLOCK(lock);
 	return isdst;
 }

@@ -690,6 +690,7 @@ add_wasilibc_test(time_and_times.c
   CFLAGS -D_WASI_EMULATED_PROCESS_CLOCKS
   LDFLAGS -lwasi-emulated-process-clocks
   SHARED_LIBS "${SYSROOT_LIB}/libwasi-emulated-process-clocks.so")
+add_wasilibc_test(timezone.c)
 add_wasilibc_test(time.c)
 add_wasilibc_test(utime.c FS)
 add_wasilibc_test(rewinddir.c FS)

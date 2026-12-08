@@ -1,3 +1,6 @@
+#ifndef __wasilibc_unmodified_upstream // Match upstream musl's -D_XOPEN_SOURCE=700 so <strings.h>'s index() doesn't collide with static index
+#define _XOPEN_SOURCE 700
+#endif
 #include "time_impl.h"
 #include <stdint.h>
 #include <limits.h>
@@ -5,6 +8,20 @@
 #include <string.h>
 #ifdef __wasilibc_unmodified_upstream // WASI has no mmap
 #include <sys/mman.h>
+#else
+static const unsigned char *__map_file(const char *pathname, size_t *size)
+{
+	(void)pathname;
+	(void)size;
+	return 0;
+}
+
+static int __munmap(void *start, size_t len)
+{
+	(void)start;
+	(void)len;
+	return 0;
+}
 #endif
 #include <ctype.h>
 #include "libc.h"
@@ -30,10 +47,8 @@ static char dst_name[TZNAME_MAX+1];
 static int dst_off;
 static int r0[5], r1[5];
 
-#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 static const unsigned char *zi, *trans, *index, *types, *abbrevs, *abbrevs_end;
 static size_t map_size;
-#endif
 
 static char old_tz_buf[32];
 static char *old_tz = old_tz_buf;
@@ -107,7 +122,6 @@ static void getname(char *d, const char **p)
 	d[i<TZNAME_MAX?i:TZNAME_MAX] = 0;
 }
 
-#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 #define VEC(...) ((const unsigned char[]){__VA_ARGS__})
 
 static uint32_t zi_read32(const unsigned char *z)
@@ -125,35 +139,25 @@ static size_t zi_dotprod(const unsigned char *z, const unsigned char *v, size_t 
 	}
 	return y;
 }
-#endif
 
 static void do_tzset()
 {
-#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 	char buf[NAME_MAX+25], *pathname=buf+24;
-	const char *try;
+	const char *try, *s, *p;
 	const unsigned char *map = 0;
+	size_t i;
 	static const char search[] =
 		"/usr/share/zoneinfo/\0/share/zoneinfo/\0/etc/zoneinfo/\0";
-#endif
-	const char *s, *p;
-	size_t i;
 
 	s = getenv("TZ");
-#ifdef __wasilibc_unmodified_upstream // WASI has no /etc/localtime
 	if (!s) s = "/etc/localtime";
-#else
-	if (!s) s = __utc;
-#endif
 	if (!*s) s = __utc;
 
 	if (old_tz && !strcmp(s, old_tz)) return;
 
 	for (i=0; i<5; i++) r0[i] = r1[i] = 0;
 
-#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 	if (zi) __munmap((void *)zi, map_size);
-#endif
 
 	/* Cache the old value of TZ to check if it has changed. Avoid
 	 * free so as not to pull it into static programs. Growth
@@ -183,10 +187,11 @@ static void do_tzset()
 	 * pathame beginning with "."; in secure mode, only the
 	 * standard path will be searched. */
 	if (!posix_form) {
-#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 		if (*s == ':') s++;
 		if (*s == '/' || *s == '.') {
+#ifdef __wasilibc_unmodified_upstream // WASI has no libc.secure
 			if (!libc.secure || !strcmp(s, "/etc/localtime"))
+#endif
 				map = __map_file(s, &map_size);
 		} else {
 			size_t l = strlen(s);
@@ -201,11 +206,7 @@ static void do_tzset()
 			}
 		}
 		if (!map) s = __utc;
-#else
-		s = __utc;
-#endif
 	}
-#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 	if (map && (map_size < 44 || memcmp(map, "TZif", 4))) {
 		__munmap((void *)map, map_size);
 		map = 0;
@@ -253,7 +254,6 @@ static void do_tzset()
 			return;
 		}
 	}
-#endif
 
 	if (!s) s = __utc;
 	getname(std_name, &s);
@@ -279,7 +279,6 @@ static void do_tzset()
 /* Search zoneinfo rules to find the one that applies to the given time,
  * and determine alternate opposite-DST-status rule that may be needed. */
 
-#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 static size_t scan_trans(long long t, int local, size_t *alt)
 {
 	int scale = 3 - (trans == zi+44);
@@ -342,7 +341,6 @@ static size_t scan_trans(long long t, int local, size_t *alt)
 
 	return index[a];
 }
-#endif
 
 static int days_in_month(int m, int is_leap)
 {
@@ -393,7 +391,6 @@ void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppof
 
 	do_tzset();
 
-#ifdef __wasilibc_unmodified_upstream // WASI has no timezone files
 	if (zi) {
 		size_t alt, i = scan_trans(t, local, &alt);
 		if (i != -1) {
@@ -405,7 +402,6 @@ void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppof
 			return;
 		}
 	}
-#endif
 
 	if (!__daylight) goto std;
 

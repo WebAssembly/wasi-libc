@@ -1,12 +1,29 @@
+#ifndef __wasilibc_unmodified_upstream // Match upstream musl's -D_XOPEN_SOURCE=700 so <strings.h>'s index() doesn't collide with static index
+#define _XOPEN_SOURCE 700
+#endif
 #include "time_impl.h"
 #include <stdint.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __wasilibc_unmodified_upstream // timezone data
+#ifdef __wasilibc_unmodified_upstream // WASI has no mmap
 #include <sys/mman.h>
-#include <ctype.h>
+#else
+static const unsigned char *__map_file(const char *pathname, size_t *size)
+{
+	(void)pathname;
+	(void)size;
+	return 0;
+}
+
+static int __munmap(void *start, size_t len)
+{
+	(void)start;
+	(void)len;
+	return 0;
+}
 #endif
+#include <ctype.h>
 #include "libc.h"
 #include "lock.h"
 #include "fork_impl.h"
@@ -16,7 +33,6 @@
 #define realloc undef
 #define free undef
 
-#ifdef __wasilibc_unmodified_upstream // timezone data
 long  __timezone = 0;
 int   __daylight = 0;
 char *__tzname[2] = { 0, 0 };
@@ -27,9 +43,7 @@ weak_alias(__tzname, tzname);
 
 static char std_name[TZNAME_MAX+1];
 static char dst_name[TZNAME_MAX+1];
-#endif
 
-#ifdef __wasilibc_unmodified_upstream // timezone data
 static int dst_off;
 static int r0[5], r1[5];
 
@@ -40,8 +54,7 @@ static char old_tz_buf[32];
 static char *old_tz = old_tz_buf;
 static size_t old_tz_size = sizeof old_tz_buf;
 
-static volatile int lock[1];
-volatile int *const __timezone_lockptr = lock;
+DECLARE_WEAK_LOCK(lock, static);
 
 static int getint(const char **p)
 {
@@ -176,7 +189,9 @@ static void do_tzset()
 	if (!posix_form) {
 		if (*s == ':') s++;
 		if (*s == '/' || *s == '.') {
+#ifdef __wasilibc_unmodified_upstream // WASI has no libc.secure
 			if (!libc.secure || !strcmp(s, "/etc/localtime"))
+#endif
 				map = __map_file(s, &map_size);
 		} else {
 			size_t l = strlen(s);
@@ -366,9 +381,13 @@ static long long rule_to_secs(const int *rule, int year)
  * enables a caller to efficiently adjust for the case where an explicit
  * DST specification mismatches what would be in effect at the time. */
 
+#ifdef __wasilibc_unmodified_upstream // type of __tm_gmtoff
 void __secs_to_zone(long long t, int local, int *isdst, long *offset, long *oppoff, const char **zonename)
+#else
+void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppoff, const char **zonename)
+#endif
 {
-	LOCK(lock);
+	WEAK_LOCK(lock);
 
 	do_tzset();
 
@@ -379,7 +398,7 @@ void __secs_to_zone(long long t, int local, int *isdst, long *offset, long *oppo
 			*offset = (int32_t)zi_read32(types+6*i);
 			*zonename = (const char *)abbrevs + types[6*i+5];
 			if (oppoff) *oppoff = (int32_t)zi_read32(types+6*alt);
-			UNLOCK(lock);
+			WEAK_UNLOCK(lock);
 			return;
 		}
 	}
@@ -411,38 +430,24 @@ std:
 	*offset = -__timezone;
 	if (oppoff) *oppoff = -dst_off;
 	*zonename = __tzname[0];
-	UNLOCK(lock);
+	WEAK_UNLOCK(lock);
 	return;
 dst:
 	*isdst = 1;
 	*offset = -dst_off;
 	if (oppoff) *oppoff = -__timezone;
 	*zonename = __tzname[1];
-	UNLOCK(lock);
+	WEAK_UNLOCK(lock);
 }
 
 static void __tzset()
 {
-	LOCK(lock);
+	WEAK_LOCK(lock);
 	do_tzset();
-	UNLOCK(lock);
+	WEAK_UNLOCK(lock);
 }
 
 weak_alias(__tzset, tzset);
-#else
-void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppoff, const char **zonename)
-{
-	// Minimalist implementation for now.
-	if (isdst)
-		*isdst = 0;
-	if (offset)
-		*offset = 0;
-	if (oppoff)
-		*oppoff = 0;
-	if (zonename)
-		*zonename = __utc;
-}
-#endif
 
 const char *__tm_to_tzname(const struct tm *tm)
 {
@@ -462,8 +467,7 @@ int __tzname_to_isdst(const char *restrict *s)
 {
 	size_t len;
 	int isdst = -1;
-#ifdef __wasilibc_unmodified_upstream // timezone data
-	LOCK(lock);
+	WEAK_LOCK(lock);
 	if (tzname[0] && !strncmp(*s, tzname[0], len = strlen(tzname[0]))) {
 		isdst = 0;
 		*s += len;
@@ -474,7 +478,6 @@ int __tzname_to_isdst(const char *restrict *s)
 		/* FIXME: is this supposed to be an error? */
 		while (isalpha(**s)) ++*s;
 	}
-	UNLOCK(lock);
-#endif
+	WEAK_UNLOCK(lock);
 	return isdst;
 }

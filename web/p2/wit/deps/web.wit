@@ -46,7 +46,3 @@ interface global {
     @external-id("crypto")
     global-crypto: get() -> crypto;
 }
-
-interface init {
-    init: func();
-}

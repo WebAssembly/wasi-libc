@@ -10,5 +10,6 @@ world webp2 {
 }
 
 world command {
-    export wasm:js/init;
+    @external-id("wasm:js/init")
+    export initialize: func();
 }

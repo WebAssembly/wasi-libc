@@ -104,7 +104,6 @@ enum {
 /// - `-EINVAL` if `at`'s `tv_sec` field is negative and it's a relative
 ///   timeout.
 /// - `-EINVAL` if `clock` is invalid.
-/// - `-ENOMEM` if libc-internal data structures fail to get allocated.
 ///
 /// The `clock` argument selects the clock used for `at`.
 /// If `at` is NULL, this waits indefinitely.

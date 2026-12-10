@@ -168,6 +168,12 @@ jobs:
             test: true
             args: -DLTO=full -DTARGET_TRIPLE=wasm32-wasip2 -DCHECK_SYMBOLS=OFF
 
+          - name: Test wasm32-wasip3 (LTO)
+            os: ubuntu-26.04
+            clang_version: wasi-sdk-34.0
+            test: true
+            args: -DLTO=full -DTARGET_TRIPLE=wasm32-wasip3 -DBUILD_SHARED=OFF -DCHECK_SYMBOLS=OFF
+
           - name: Test wasip2 on macOS
             os: macos-15
             clang_version: wasi-sdk-33.0

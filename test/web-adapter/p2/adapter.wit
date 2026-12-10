@@ -20,13 +20,9 @@ world adapter {
   export wasm:js/console;
 }
 
-// Components built for webp2 run `main` during instantiation and export
-// nothing, but Wasmtime needs an export to run. Test programs are additionally
-// linked with an implementation of this world, see `run.c`, which does nothing
-// since by the time it's invoked `main` has already finished.
-//
-// Note that ideally the adapter would export this instead, but
-// `wasm-tools compose` only re-exports the exports of the root component.
+// Components built for webp2 have an `initialize` export that is run by the
+// host. Wasmtime expects wasi/cli's run function, so our run.c just calls
+// `initialize` directly.
 world test-command {
   export wasi:cli/run@0.2.12;
 }

@@ -3,4 +3,9 @@
 
 #include "test_command.h"
 
-bool exports_wasi_cli_run_run(void) { return true; }
+extern void _start();
+
+bool exports_wasi_cli_run_run(void) {
+  _start();
+  return true;
+}

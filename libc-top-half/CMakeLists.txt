@@ -461,7 +461,6 @@ if (TARGET_TRIPLE MATCHES "wasip1-threads")
 elseif(ENABLE_COOP_THREADS)
   # cooperative threads implementation for WASI Preview 3
   list(APPEND top_half_sources
-    musl/src/internal/hashmap.c
     musl/src/thread/coop-threads/futex.c
     musl/src/thread/coop-threads/__wasi_coop_thread_start.s
     musl/src/thread/coop-threads/pthread_create.c

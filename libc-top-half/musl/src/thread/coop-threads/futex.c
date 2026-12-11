@@ -1,5 +1,4 @@
 #include "common/time.h"
-#include "hashmap.h"
 #include "pthread_impl.h"
 #include <assert.h>
 #include <stdatomic.h>
@@ -23,6 +22,9 @@ struct __waitlist_node {
     // Set to `true` when this node is removed from the linked list by an
     // explicit thread notification.
     bool woken;
+    // The futex address this node is waiting on. Multiple addresses can share
+    // a waitlist bucket, so wakers use this to find matching waiters.
+    volatile int *addr;
 
     // Linked list pointers for easy insertion/removal on timeout.
     struct __waitlist_node *next;
@@ -72,10 +74,12 @@ static void list_remove(struct __waitlist_node **list,
 
 /// If waiting indefinitely this is relatively easy, call the `thread.suspend`
 /// intrinsic and we won't get resumed until we're actually signaleld.
-static void wait_indefinitely(struct __waitlist_node **list) {
+static void wait_indefinitely(struct __waitlist_node **list,
+                              volatile int *addr) {
   struct __waitlist_node node = {
       .kind = WAITLIST_NODE_TID,
       .tid_or_future = wasip3_thread_index(),
+      .addr = addr,
   };
   list_insert(list, &node);
   wasip3_thread_suspend();
@@ -96,8 +100,9 @@ static void wait_indefinitely(struct __waitlist_node **list) {
 /// per-thread unit stream and waitable-set which is used to block. That would
 /// involve hooking into thread shutdown, however, which is currently left for a
 /// future refactoring.
-static int wait_timeout(struct __waitlist_node **list, clockid_t clk,
-                        const struct timespec *at, unsigned flags) {
+static int wait_timeout(struct __waitlist_node **list, volatile int *addr,
+                        clockid_t clk, const struct timespec *at,
+                        unsigned flags) {
   wasip3_event_t event;
 
   // Create a subtask based on sleeping until `at`. Note that if this subtask
@@ -168,6 +173,7 @@ static int wait_timeout(struct __waitlist_node **list, clockid_t clk,
   struct __waitlist_node node = {
       .kind = WAITLIST_NODE_FUTURE,
       .tid_or_future = writer,
+      .addr = addr,
   };
   list_insert(list, &node);
 
@@ -261,99 +267,19 @@ static void wake_node(struct __waitlist_node *node, int yield) {
 }
 
 // We supply a futex-style interface on top of our cooperative threading model to
-// maintain compatibility with the existing pthreads ABI. This is supported by a
-// hashmap of futex addresses to waitlists of threads that are waiting on those
-// futexes.
-//
-// Note that the waitlist of each entry is separately heap-allocated. This
-// ensures that the list itself is stable across hash map reallocations which
-// enables `wait_timeout` and `wait_indefinitely` to rely on the list being
-// valid before and after the operation.
-struct __futex_waitlist {
-  struct __waitlist_node *list;
-  size_t refcnt;
-};
+// maintain compatibility with the existing pthreads ABI. Waiters are kept in a
+// fixed-size table of waitlists indexed by a hash of the futex address. Each
+// waiter's node lives on its own stack and records the address it waits on, so
+// waiting never allocates and therefore can't fail with `ENOMEM`. Addresses
+// that collide share a bucket and wakers skip nodes for other addresses.
+#define FUTEX_BUCKETS_LOG2 8
+static struct __waitlist_node *futex_buckets[1 << FUTEX_BUCKETS_LOG2];
 
-struct __futex_entry {
-  volatile int *addr;
-  struct __futex_waitlist *waiters;
-};
-
-// The futex map should be accessed through `get_futex_map` to ensure it is lazily initialized. It is never freed.
-static struct hashmap *futex_map;
-
-// The hash function and comparison functions are supplied to the hashmap to allow it to store `__futex_entry`
-// structs keyed by their `addr` field.
-static uint64_t futex_entry_hash(const void *item, uint64_t seed0,
-                                 uint64_t seed1) {
-  const struct __futex_entry *entry = item;
-  return __hashmap_xxhash3(&entry->addr, sizeof(entry->addr), seed0, seed1);
-}
-static int futex_entry_compare(const void *a, const void *b, void *udata) {
-  const struct __futex_entry *left = a;
-  const struct __futex_entry *right = b;
-  (void)udata;
-  return left->addr != right->addr;
-}
-
-static struct hashmap *get_futex_map(bool create) {
-  if (futex_map || !create)
-    return futex_map;
-
-  const size_t initial_capacity = 64;
-  futex_map = __hashmap_new(sizeof(struct __futex_entry), initial_capacity, 0, 0,
-                          futex_entry_hash, futex_entry_compare, NULL, NULL);
-  return futex_map;
-}
-
-static struct __futex_waitlist *find_futex_entry(volatile int *addr,
-                                                bool create) {
-  struct hashmap *map = get_futex_map(create);
-
-  // Create a temporary key to search for the futex entry in the hashmap;
-  // the `waiters` field is not used for comparison, so it can be NULL.
-  struct __futex_entry key = {
-      .addr = addr,
-      .waiters = NULL,
-  };
-
-  if (!map)
-    return NULL;
-
-  struct __futex_entry *entry = (struct __futex_entry *)__hashmap_get(map, &key);
-  if (entry)
-    return entry->waiters;
-  if (!create)
-    return NULL;
-
-  key.waiters = malloc(sizeof(struct __futex_waitlist));
-  if (!key.waiters)
-    return NULL;
-  key.waiters->list = NULL;
-  key.waiters->refcnt = 0;
-
-  if (!__hashmap_set(map, &key) && __hashmap_oom(map)) {
-    free(key.waiters);
-    return NULL;
-  }
-
-  return key.waiters;
-}
-
-// Drops this waiter's reference to `waiters`, removing the futex's entry from
-// the hashmap and deallocating it once nothing is waiting on the address any
-// more.
-static void release_futex_entry(volatile int *addr,
-                                struct __futex_waitlist *waiters) {
-  if (--waiters->refcnt > 0)
-    return;
-  assert(waiters->list == NULL);
-  struct __futex_entry key = {
-      .addr = addr,
-      .waiters = NULL,
-  };
-  __hashmap_delete(get_futex_map(false), &key);
-  free(waiters);
+static struct __waitlist_node **futex_bucket(volatile int *addr) {
+  // Fibonacci hashing of the address, ignoring the low bits which are always
+  // zero for an aligned `int`.
+  uint32_t h = (uint32_t)((uintptr_t)addr >> 2) * 0x9E3779B1u;
+  return &futex_buckets[h >> (32 - FUTEX_BUCKETS_LOG2)];
 }
 
 int __wasilibc_futex_wait(volatile int *addr, int val, clockid_t clk,
@@ -380,19 +306,14 @@ int __wasilibc_futex_wait(volatile int *addr, int val, clockid_t clk,
   if (*addr != val)
     return 0;
 
-  struct __futex_waitlist *waiters = find_futex_entry(addr, true);
-  if (!waiters)
-    return -ENOMEM;
-  waiters->refcnt++;
-  struct __waitlist_node **list = &waiters->list;
+  struct __waitlist_node **list = futex_bucket(addr);
 
   int rc = 0;
   if (at) {
-    rc = wait_timeout(list, clk, at, flags);
+    rc = wait_timeout(list, addr, clk, at, flags);
   } else {
-    wait_indefinitely(list);
+    wait_indefinitely(list, addr);
   }
-  release_futex_entry(addr, waiters);
   return rc ? -rc : 0;
 }
 
@@ -402,29 +323,28 @@ int __wasilibc_futex_wake(volatile int *addr, int count, unsigned flags)
     return -EINVAL;
   }
   int yield = (flags & __WASILIBC_FUTEX_YIELD) != 0;
-  volatile int *word = (volatile int *)addr;
-
-  struct __futex_waitlist *waiters = find_futex_entry(word, false);
-  if (!waiters)
-    return 0;
-  struct __waitlist_node **list = &waiters->list;
+  struct __waitlist_node **list = futex_bucket(addr);
 
   count = (count < 0) ? INT_MAX : count;
 
-  // "Atomically" dequeue all waiters first, then wake them all up. That way if
-  // a waiter re-enqueues themselves we won't see it.
+  // "Atomically" dequeue all matching waiters first, then wake them all up.
+  // That way if a waiter re-enqueues themselves we won't see it.
   struct __waitlist_node *to_wake = NULL;
-  while (count > 0 && *list) {
-    struct __waitlist_node *node = *list;
-    list_remove(list, node);
-    list_insert(&to_wake, node);
-    count--;
+  struct __waitlist_node *node = *list;
+  while (count > 0 && node) {
+    struct __waitlist_node *next = node->next;
+    if (node->addr == addr) {
+      list_remove(list, node);
+      list_insert(&to_wake, node);
+      count--;
+    }
+    node = next;
   }
 
   // Wake all dequeued waiters, and if specified yield to the final one.
   int woken = 0;
   while (to_wake) {
-    struct __waitlist_node *node = to_wake;
+    node = to_wake;
     list_remove(&to_wake, node);
     wake_node(node, to_wake == NULL && yield);
     woken++;

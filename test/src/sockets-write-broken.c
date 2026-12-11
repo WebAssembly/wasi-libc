@@ -3,6 +3,7 @@
 #include <netinet/in.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define TEST(c)                                                                \
@@ -31,10 +32,16 @@ int main(void) {
   TEST(close(ssock) == 0);
   TEST(close(lsock) == 0);
 
+  // Sends only start failing once the peer's reset has arrived, and until then
+  // they can succeed into socket buffers. That can take a while on a loaded
+  // machine, so keep sending, pausing between attempts, until a send fails or
+  // a generous deadline passes.
   char buf[4096];
   memset(buf, 'x', sizeof(buf));
   int saw_error = 0;
-  for (int i = 0; i < 64; i++) {
+  struct timespec start, now;
+  TEST(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+  do {
     errno = 0;
     ssize_t n = send(csock, buf, sizeof(buf), 0);
     if (n < 0) {
@@ -43,7 +50,9 @@ int main(void) {
       saw_error = 1;
       break;
     }
-  }
+    usleep(1000);
+    TEST(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+  } while (now.tv_sec - start.tv_sec < 10);
   TEST(saw_error);
 
   TEST(close(csock) == 0);

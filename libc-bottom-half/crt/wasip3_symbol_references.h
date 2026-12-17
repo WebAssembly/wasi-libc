@@ -9,7 +9,8 @@
 
 // Force some symbols to be linked in for wasip3
 extern void __wasm_task_hook(uint32_t);
-extern void cabi_realloc(void);
+extern void *cabi_realloc(void *ptr, size_t old_size, size_t align,
+                          size_t new_size);
 __attribute__((used)) static void *__wasm_task_hook_ref = __wasm_task_hook;
 __attribute__((used)) static void *cabi_realloc_ref = cabi_realloc;
 

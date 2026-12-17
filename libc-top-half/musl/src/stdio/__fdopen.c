@@ -15,6 +15,11 @@ FILE *__fdopen(int fd, const char *mode)
 	FILE *f;
 #ifdef __wasilibc_unmodified_upstream // WASI has no syscall
 	struct winsize wsz;
+#else
+	/* The fcntl and __isatty calls below may set errno even on the
+	 * success path; preserve the caller's errno and restore it on
+	 * success below. Failure paths keep their own errno. */
+	int saved_errno = errno;
 #endif
 
 	/* Check for valid initial mode character */
@@ -79,7 +84,13 @@ FILE *__fdopen(int fd, const char *mode)
 #endif
 
 	/* Add new FILE to open file list */
+#ifdef __wasilibc_unmodified_upstream // WASI probing may set errno
 	return __ofl_add(f);
+#else
+	f = __ofl_add(f);
+	errno = saved_errno;
+	return f;
+#endif
 }
 
 weak_alias(__fdopen, fdopen);

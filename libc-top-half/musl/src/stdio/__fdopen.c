@@ -15,11 +15,6 @@ FILE *__fdopen(int fd, const char *mode)
 	FILE *f;
 #ifdef __wasilibc_unmodified_upstream // WASI has no syscall
 	struct winsize wsz;
-#else
-	/* The fcntl and __isatty calls below may set errno even on the
-	 * success path; preserve the caller's errno and restore it on
-	 * success below. Failure paths keep their own errno. */
-	int saved_errno = errno;
 #endif
 
 	/* Check for valid initial mode character */
@@ -41,6 +36,10 @@ FILE *__fdopen(int fd, const char *mode)
 #ifdef __wasilibc_unmodified_upstream // WASI has no syscall
 	if (strchr(mode, 'e')) __syscall(SYS_fcntl, fd, F_SETFD, FD_CLOEXEC);
 #else
+	/* The fcntl and __isatty calls below may set errno even on the
+	 * success path; preserve the caller's errno and restore it on
+	 * success below. Failure paths keep their own errno. */
+	int saved_errno = errno;
 	if (strchr(mode, 'e')) fcntl(fd, F_SETFD, FD_CLOEXEC);
 #endif
 

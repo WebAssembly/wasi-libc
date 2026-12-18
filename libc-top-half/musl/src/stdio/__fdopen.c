@@ -36,6 +36,10 @@ FILE *__fdopen(int fd, const char *mode)
 #ifdef __wasilibc_unmodified_upstream // WASI has no syscall
 	if (strchr(mode, 'e')) __syscall(SYS_fcntl, fd, F_SETFD, FD_CLOEXEC);
 #else
+	/* The fcntl and __isatty calls below may set errno even on the
+	 * success path; preserve the caller's errno and restore it on
+	 * success below. Failure paths keep their own errno. */
+	int saved_errno = errno;
 	if (strchr(mode, 'e')) fcntl(fd, F_SETFD, FD_CLOEXEC);
 #endif
 
@@ -79,7 +83,13 @@ FILE *__fdopen(int fd, const char *mode)
 #endif
 
 	/* Add new FILE to open file list */
+#ifdef __wasilibc_unmodified_upstream // WASI probing may set errno
 	return __ofl_add(f);
+#else
+	f = __ofl_add(f);
+	errno = saved_errno;
+	return f;
+#endif
 }
 
 weak_alias(__fdopen, fdopen);

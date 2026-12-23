@@ -72,6 +72,14 @@ typedef void (*poll_ready_t)(void *data, poll_state_t *state,
 int __wasilibc_poll_add(poll_state_t *state, uint32_t waitable,
                         poll_ready_t ready, void *ready_data);
 
+/// Keeps waiting for the waitable whose event is being processed.
+///
+/// This can only be called from a `poll_ready_t` callback, when the event
+/// doesn't mean that anything is ready yet and another operation was started on
+/// the same waitable. The callback will be invoked again for the next event, or
+/// when the `poll` is torn down.
+void __wasilibc_poll_keep_waiting(poll_state_t *state);
+
 #endif // __wasip3__
 
 #endif // not(__wasip1__)

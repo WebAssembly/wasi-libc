@@ -24,7 +24,8 @@
 /// it's finished we expect that the next operation finishes immediately.
 #define WASIP3_IO_ZERO_INPROGRESS (1 << 2)
 /// A zero-sized in-flight I/O operation just finished so the next I/O op
-/// should finish immediately. If it doesn't it'll turn on the next flag.
+/// should finish immediately. If it doesn't it'll turn on the next flag, for
+/// writes only if `WASIP3_IO_WAS_NOT_READY` is already on.
 #define WASIP3_IO_SHOULD_BE_READY (1 << 3)
 /// This stream isn't compatible with zero-length reads/writes signaling
 /// readiness, so libc must buffer data internally for reads/writes.
@@ -32,6 +33,10 @@
 /// A thread is actively blocked in an I/O operation and no other operation
 /// can be performed.
 #define WASIP3_IO_BLOCKED (1 << 5)
+/// A nonblocking write blocked despite `WASIP3_IO_SHOULD_BE_READY`, and no data
+/// was written since. If that happens again then `WASIP3_IO_MUST_BUFFER` is
+/// turned on.
+#define WASIP3_IO_WAS_NOT_READY (1 << 6)
 
 /// Helper structure to package up state related to a wasip3 `stream<u8>`.
 ///

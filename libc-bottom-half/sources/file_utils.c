@@ -310,6 +310,25 @@ static bool wasip3_start_zero_length(wasip3_io_state_t *state,
   return false;
 }
 
+/// Called when a nonblocking write blocked right after a zero-length write
+/// indicated that it wouldn't.
+///
+/// Zero-length writes are only a hint, and hosts may report readiness which is
+/// out of date. For example Wasmtime can do so until a write blocks, but is
+/// accurate after that. Tolerate this once, and only fall back to buffering if
+/// it happens again without any data being written in the meantime, as
+/// otherwise callers could loop forever.
+///
+/// Reads start buffering right away instead. That doesn't affect what the
+/// caller is told, and it makes `poll` accurate from then on.
+static void wasip3_write_was_not_ready(wasip3_io_state_t *state) {
+  STRONG_ASSERT_HELD(*state->lock);
+  if (state->flags & WASIP3_IO_WAS_NOT_READY)
+    state->flags |= WASIP3_IO_MUST_BUFFER;
+  else
+    state->flags |= WASIP3_IO_WAS_NOT_READY;
+}
+
 /// Starts a zero-length write on the stream pointed to by `state`.
 ///
 /// This requires that there's no active I/O on the stream at this time and
@@ -521,6 +540,8 @@ static ssize_t __wasilibc_write_without_offset_update(wasi_write_t *write,
       state->flags |= WASIP3_IO_DONE;
     if (amount < 0)
       return -1;
+    if (amount > 0)
+      state->flags &= ~WASIP3_IO_WAS_NOT_READY;
     return amount;
   }
 
@@ -536,22 +557,25 @@ static ssize_t __wasilibc_write_without_offset_update(wasi_write_t *write,
     // with the user-provided buffer. If this doesn't work (it was blocked
     // instead of completing), but it should work (because a previous
     // zero-length operation succeeded which can sometimes mean it's ready),
-    // then it means we must buffer from now on. No matter what though if the
-    // write is in-progress then it's cancelled here as the user's input buffer
-    // won't persist beyond this function call. Throughout writing/cancellation
-    // if anything actually succeeded then that's immediately returned here.
+    // then it may mean that we must buffer from now on. No matter what though
+    // if the write is in-progress then it's cancelled here as the user's input
+    // buffer won't persist beyond this function call. Throughout
+    // writing/cancellation if anything actually succeeded then that's
+    // immediately returned here.
     if (!(state->flags & WASIP3_IO_MUST_BUFFER)) {
       wasip3_waitable_status_t status =
           filesystem_stream_u8_write(state->stream, buffer, length);
       state->flags |= WASIP3_IO_INPROGRESS;
       if (status == WASIP3_WAITABLE_STATUS_BLOCKED) {
         if (should_be_ready)
-          state->flags |= WASIP3_IO_MUST_BUFFER;
+          wasip3_write_was_not_ready(state);
         status = filesystem_stream_u8_cancel_write(state->stream);
       }
       size_t amount = wasip3_io_update_code(state, status);
-      if (amount > 0)
+      if (amount > 0) {
+        state->flags &= ~WASIP3_IO_WAS_NOT_READY;
         return amount;
+      }
       if (state->flags & WASIP3_IO_DONE)
         return 0;
     }
@@ -571,7 +595,7 @@ static ssize_t __wasilibc_write_without_offset_update(wasi_write_t *write,
       // The zero-length write succeeded, so turn the loop again to retry the
       // write of the user-supplied buffer. Note that the I/O "should be ready"
       // flag will be set here which will poison the loop and avoid coming here
-      // again if zero-length reads/writes don't actually work.
+      // forever if zero-length reads/writes don't actually work.
       assert(state->flags & WASIP3_IO_SHOULD_BE_READY);
       continue;
     }
@@ -835,19 +859,20 @@ static void wasip3_poll_write_ready(void *data, poll_state_t *state,
   wasip3_io_state_t *iostate = (wasip3_io_state_t *)data;
   STRONG_LOCK(*iostate->lock);
   defer STRONG_UNLOCK(*iostate->lock);
-  wasip3_exit_blocking_operation(iostate);
 
-  if (event) {
-    // Update our state with this event, and if the pending write is fully
-    // complete then this is now ready for writing again. Otherwise there's
-    // still a pending write so our job is complete trying to advance things a
-    // bit.
-    if (wasip3_advance_pending_write(iostate, event)) {
-      __wasilibc_poll_ready(state, POLLWRNORM);
-    } else {
-      assert(iostate->flags & WASIP3_IO_INPROGRESS);
-    }
+  // Update our state with this event, and if the pending write is fully
+  // complete then this is now ready for writing again. Otherwise there's still
+  // a pending write, so `poll` has to keep waiting for it. In that case this is
+  // still a blocking operation.
+  if (event && !wasip3_advance_pending_write(iostate, event)) {
+    assert(iostate->flags & WASIP3_IO_INPROGRESS);
+    __wasilibc_poll_keep_waiting(state);
+    return;
   }
+
+  wasip3_exit_blocking_operation(iostate);
+  if (event)
+    __wasilibc_poll_ready(state, POLLWRNORM);
 }
 
 enum wasip3_poll_status {

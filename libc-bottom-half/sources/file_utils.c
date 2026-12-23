@@ -445,14 +445,15 @@ static ssize_t __wasilibc_write_without_offset_update(wasi_write_t *write,
       if (!streams_method_output_stream_write(write->output, &list, &error))
         return wasip2_handle_write_error(error);
 
-      // For blocking writes additionally perform a blocking flush to ensure
-      // that the data makes its way to the destination.
-      if (write->blocking) {
-        bool ok =
-            streams_method_output_stream_blocking_flush(write->output, &error);
-        if (!ok)
-          return wasip2_handle_write_error(error);
-      }
+      // The host may buffer the write until a flush. For non-blocking
+      // streams, start the flush without waiting for it. Until it completes
+      // check-write returns zero and the pollable signals when we can write.
+      bool ok = write->blocking
+                    ? streams_method_output_stream_blocking_flush(write->output,
+                                                                  &error)
+                    : streams_method_output_stream_flush(write->output, &error);
+      if (!ok)
+        return wasip2_handle_write_error(error);
       return count;
     }
 

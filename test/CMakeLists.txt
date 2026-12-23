@@ -911,6 +911,7 @@ if (NOT (WASI STREQUAL "p1") AND NOT WEB)
   add_wasilibc_test(sockets-eof-delayed.c NETWORK)
   add_wasilibc_test(sockets-nonblocking-accept-multiple.c NETWORK)
   add_wasilibc_test(sockets-nonblocking-shutdown.c NETWORK)
+  add_wasilibc_test(sockets-nonblocking-write-then-poll-read.c NETWORK)
   add_wasilibc_test(sockets-select-connecting-rw.c NETWORK)
   add_wasilibc_test(sockets-accept-null-addr.c NETWORK)
   add_wasilibc_test(sockets-listen-backlog.c NETWORK)
@@ -976,6 +977,11 @@ if (NOT (WASI STREQUAL "p1") AND NOT WEB)
   sockets_test(sockets sockets-client.wasm sockets-server.wasm)
   sockets_test(sockets-udp-blocking sockets-client-udp-blocking.wasm
     sockets-server-udp-blocking.wasm)
+  # wasip2: the host can keep reporting that an empty socket is readable.
+  if (WASI STREQUAL "p3")
+    add_wasilibc_test(poll-nonblocking-read-idle.c NETWORK)
+  endif()
+
   # wasip3: cap concurrent resources so a missing subtask drop fails the suite
   # (wasmtime: "resource table has no free keys") while proper drop stays green.
   # wasip2 has no async subtasks for this path; leave unlimited.

@@ -859,19 +859,20 @@ static void wasip3_poll_write_ready(void *data, poll_state_t *state,
   wasip3_io_state_t *iostate = (wasip3_io_state_t *)data;
   STRONG_LOCK(*iostate->lock);
   defer STRONG_UNLOCK(*iostate->lock);
-  wasip3_exit_blocking_operation(iostate);
 
-  if (event) {
-    // Update our state with this event, and if the pending write is fully
-    // complete then this is now ready for writing again. Otherwise there's
-    // still a pending write so our job is complete trying to advance things a
-    // bit.
-    if (wasip3_advance_pending_write(iostate, event)) {
-      __wasilibc_poll_ready(state, POLLWRNORM);
-    } else {
-      assert(iostate->flags & WASIP3_IO_INPROGRESS);
-    }
+  // Update our state with this event, and if the pending write is fully
+  // complete then this is now ready for writing again. Otherwise there's still
+  // a pending write, so `poll` has to keep waiting for it. In that case this is
+  // still a blocking operation.
+  if (event && !wasip3_advance_pending_write(iostate, event)) {
+    assert(iostate->flags & WASIP3_IO_INPROGRESS);
+    __wasilibc_poll_keep_waiting(state);
+    return;
   }
+
+  wasip3_exit_blocking_operation(iostate);
+  if (event)
+    __wasilibc_poll_ready(state, POLLWRNORM);
 }
 
 enum wasip3_poll_status {

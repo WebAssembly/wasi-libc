@@ -758,6 +758,9 @@ if (NOT TARGET_TRIPLE MATCHES "-threads" AND NOT ENABLE_COOP_THREADS)
   # PASS_REGULAR_EXPRESSION is an OR-list in CMake, so match the single line
   # that only appears when exit() ran the atexit handler.
   add_wasilibc_test(pthread_exit.c PASS_REGULAR_EXPRESSION "atexit ran")
+  # The browser harness doesn't forward stdio to ctest, so the regex can't
+  # match there; invert the result like hello.wasm does.
+  expect_fail_under_v8(pthread_exit.wasm)
 endif()
 
 if (TARGET_TRIPLE MATCHES "-threads")

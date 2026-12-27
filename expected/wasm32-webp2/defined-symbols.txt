@@ -1010,6 +1010,7 @@ pthread_condattr_setpshared
 pthread_create
 pthread_detach
 pthread_equal
+pthread_exit
 pthread_getattr_np
 pthread_getcpuclockid
 pthread_getschedparam

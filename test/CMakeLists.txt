@@ -754,6 +754,12 @@ endif()
 # This test works for single-threaded targets too
 add_wasilibc_test(pthread_recursive_mutex.c)
 
+if (NOT TARGET_TRIPLE MATCHES "-threads" AND NOT ENABLE_COOP_THREADS)
+  # PASS_REGULAR_EXPRESSION is an OR-list in CMake, so match the single line
+  # that only appears when exit() ran the atexit handler.
+  add_wasilibc_test(pthread_exit.c PASS_REGULAR_EXPRESSION "atexit ran")
+endif()
+
 if (TARGET_TRIPLE MATCHES "-threads")
   add_wasilibc_test(busywait.c)
   add_wasilibc_test(pthread_cond_busywait.c)

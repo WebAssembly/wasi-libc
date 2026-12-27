@@ -475,6 +475,7 @@ else()
     musl/src/thread/single-threaded/futex.c
     musl/src/thread/single-threaded/pthread_create.c
     musl/src/thread/single-threaded/pthread_detach.c
+    musl/src/thread/single-threaded/pthread_exit.c
     musl/src/thread/single-threaded/pthread_join.c
   )
 endif()

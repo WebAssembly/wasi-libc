@@ -460,8 +460,8 @@ endfunction()
 
 # ========= Web adapter =========================================
 #
-# Tests for the webp2 target import `wasm:js` interfaces which are normally
-# provided by a JS host. To run them in Wasmtime instead they're composed with
+# Tests for the webp2 target import `wasi-libc:webp2` interfaces which are
+# normally provided by a JS host. To run them in Wasmtime instead they're composed with
 # an adapter component, built here, which implements those interfaces with
 # WASIp2. See `web-adapter/p2/adapter.wit` for more information.
 
@@ -469,7 +469,7 @@ if (WEB)
   set(web_adapter_src "${CMAKE_CURRENT_SOURCE_DIR}/web-adapter/p2")
   set(web_adapter_dir "${CMAKE_CURRENT_BINARY_DIR}/web-adapter")
   set(web_adapter_wit
-    ${CMAKE_SOURCE_DIR}/web/p2/wit/deps/web.wit
+    ${CMAKE_SOURCE_DIR}/web/p2/wit/wasi-libc.wit
     ${CMAKE_SOURCE_DIR}/wasi/p2/wit
     ${web_adapter_src}/adapter.wit)
 
@@ -484,8 +484,8 @@ if (WEB)
   add_wit_bindgen_library(web_adapter_bindings
     "${web_adapter_wit}" wasi-libc:web-adapter/adapter ${web_adapter_dir}
     FLAGS
-      --rename wasm:js/global=global
-      --rename wasm:js/console=console)
+      --rename wasi-libc:webp2/global=global
+      --rename wasi-libc:webp2/console=console)
 
   # Link with the same `wasm-component-ld` as everything else, since the one
   # bundled with the compiler may be too old for the adapter's WIT.

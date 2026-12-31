@@ -1,4 +1,4 @@
-// A test-only adapter which implements `wasm:js` in terms of WASIp2. This is
+// A test-only adapter which implements webp2's imports in terms of WASIp2. This is
 // objectively absurd but is intended to be temporary; as soon as there is a
 // build of a browser or JS shell that supports components and web APIs, tests
 // can run against that instead.
@@ -15,9 +15,10 @@
 package wasi-libc:web-adapter;
 
 world adapter {
-  export wasm:js/global;
+  @external-id("wasm:js/global")
+  export wasi-libc:webp2/global;
   @external-id("wasm:js/global/console")
-  export wasm:js/console;
+  export wasi-libc:webp2/console;
 }
 
 // Components built for webp2 have an `initialize` export that is run by the

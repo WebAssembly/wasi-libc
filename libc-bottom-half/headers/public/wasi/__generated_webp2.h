@@ -78,7 +78,7 @@ typedef struct {
   size_t len;
 } webp2_list_u8_t;
 
-// Imported Functions from `wasm:js/global`
+// Imported Functions from `wasi-libc:webp2/global`
 extern double webp2_method_performance_now(webp2_borrow_performance_t self);
 extern double webp2_method_get_performance_time_origin(webp2_borrow_performance_t self);
 extern webp2_own_performance_t webp2_get_global_performance(void);
@@ -100,7 +100,7 @@ extern webp2_own_uint_8_array_t webp2_method_uint_8_array_subarray(webp2_borrow_
 extern void webp2_method_crypto_get_random_values(webp2_borrow_crypto_t self, webp2_borrow_uint_8_array_t typed_array, webp2_list_u8_t *ret);
 extern webp2_own_crypto_t webp2_get_global_crypto(void);
 
-// Imported Functions from `wasm:js/console`
+// Imported Functions from `wasi-libc:webp2/console`
 extern void webp2_console_log(webp2_string_t *msg);
 extern void webp2_console_warn(webp2_string_t *msg);
 

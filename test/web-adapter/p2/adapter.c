@@ -1,6 +1,6 @@
-// Test-only implementation of the `wasm:js` interfaces imported by the webp2
-// target, written in terms of the libc of a stock `wasm32-wasip2` sysroot. See
-// `adapter.wit` for more information.
+// Test-only implementation of the `wasi-libc:webp2` interfaces imported by the
+// webp2 target, written in terms of the libc of a stock `wasm32-wasip2`
+// sysroot. See `adapter.wit` for more information.
 
 #include "adapter.h"
 #include <stdio.h>
@@ -16,7 +16,7 @@ static void *xmalloc(size_t size) {
 }
 
 // ============================================================================
-// `wasm:js/console`
+// `wasi-libc:webp2/console`
 
 // `console.log` always terminates its output with a newline. Note that this
 // component is a reactor and never exits, so flush eagerly.

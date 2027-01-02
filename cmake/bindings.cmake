@@ -143,8 +143,8 @@ add_custom_target(
   COMMAND
     ${wit_bindgen} c
       --autodrop-borrows yes
-      --rename wasm:js/global=webp2
-      --rename wasm:js/console=webp2_console
+      --rename wasi-libc:webp2/global=webp2
+      --rename wasi-libc:webp2/console=webp2_console
       --world webp2
       --rename-world webp2
       --type-section-suffix __wasi_libc

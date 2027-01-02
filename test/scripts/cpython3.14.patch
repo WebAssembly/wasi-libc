@@ -14,6 +14,19 @@ index 3eac119bf8e..51f4a56dabc 100644
        (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)))
  #  define Py_CAN_START_THREADS 1
  #endif
+diff --git a/Lib/asyncio/selector_events.py b/Lib/asyncio/selector_events.py
+index f8744cbb223..5b9a80c3be6 100644
+--- a/Lib/asyncio/selector_events.py
++++ b/Lib/asyncio/selector_events.py
+@@ -1140,7 +1140,7 @@ class _SelectorSocketTransport(_SelectorTransport):
+                 # Not all data was written
+                 self._buffer.appendleft(buffer[n:])
+         except (BlockingIOError, InterruptedError):
+-            pass
++            self._buffer.appendleft(buffer)
+         except (SystemExit, KeyboardInterrupt):
+             raise
+         except BaseException as exc:
 diff --git a/Lib/socket.py b/Lib/socket.py
 index 727b0e75f03..e26ba6797b5 100644
 --- a/Lib/socket.py

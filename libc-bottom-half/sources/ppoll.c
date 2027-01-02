@@ -330,7 +330,13 @@ struct poll_state_t {
   int event_count;
   struct pollfd *cur_pollfd;
   descriptor_table_entry_t *cur_entry;
+  // Set by `__wasilibc_poll_keep_waiting` during a `ready` callback.
+  bool keep_waiting;
 };
+
+void __wasilibc_poll_keep_waiting(poll_state_t *state) {
+  state->keep_waiting = true;
+}
 
 int __wasilibc_poll_add(poll_state_t *state, uint32_t waitable,
                         poll_ready_t ready, void *ready_data) {
@@ -382,6 +388,7 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
   state.event_count = 0;
   state.cur_pollfd = NULL;
   state.cur_entry = NULL;
+  state.keep_waiting = false;
 
   // Schedule cleanup of `state`, notably every waitable that's still in it, all
   // the entries, and then the waitable-set itself.
@@ -519,6 +526,13 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
       wasip3_waitable_set_poll(state.set, &event);
     }
   }
+
+  // Whether all events so far only made progress on an operation without
+  // completing it, in which case this has to go back to waiting. Once any other
+  // callback has run its waitable is no longer in the set, so waiting again
+  // could miss events for that `pollfd`.
+  bool keep_waiting = true;
+  bool timed_out = timeout && timeout->tv_sec == 0 && timeout->tv_nsec == 0;
   while (event.event != WASIP3_EVENT_NONE) {
     // If this event is for the timeout subtask then that's handled directly
     // here as it's not related to any fds. Upon receiving the terminal status
@@ -530,6 +544,7 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
       assert(event.code == WASIP3_SUBTASK_RETURNED);
       wasip3_subtask_drop(timeout_subtask);
       timeout_subtask = 0;
+      timed_out = true;
     } else {
       // If this event is not for the timeout subtask then it's something that
       // was added to the waitable-set. That's processed here directly. Search
@@ -553,12 +568,22 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
         // Then invoke the custom callback originally added for this
         // which will handle any necessary completion logic and updating
         // `state.pollfd` with various events.
+        //
+        // If the callback started another operation instead then put the
+        // waitable back and leave the callback in place for its next event.
         wasip3_waitable_join(p->waitable, 0);
         p->waitable = 0;
         assert(p->ready);
+        state.keep_waiting = false;
         p->ready(p->ready_data, &state, &event);
-        p->ready = NULL;
-        p->ready_data = NULL;
+        if (state.keep_waiting) {
+          p->waitable = event.waitable;
+          wasip3_waitable_join(p->waitable, state.set);
+        } else {
+          keep_waiting = false;
+          p->ready = NULL;
+          p->ready_data = NULL;
+        }
         state.cur_pollfd = NULL;
       }
     }
@@ -567,6 +592,13 @@ static int ppoll_impl(struct pollfd *fds, size_t nfds,
     // This will drain the waitable-set of all ready events in one invocation of
     // this function and avoid unncessary setup/teardown in `poll`, in theory.
     wasip3_waitable_set_poll(state.set, &event);
+
+    // If nothing is ready yet, but only because an operation is still in
+    // progress, then wait for the rest of the timeout.
+    if (event.event == WASIP3_EVENT_NONE && keep_waiting && !timed_out &&
+        state.event_count == 0) {
+      wasip3_waitable_set_wait(state.set, &event);
+    }
   }
 
   return state.event_count;
